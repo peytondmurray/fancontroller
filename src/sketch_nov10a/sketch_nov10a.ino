@@ -9,11 +9,19 @@
  */
 #include "Adafruit_seesaw.h"
 #include <seesaw_neopixel.h>
+#include "board.h"
+#include "ipsdisplay2.h"
+#include "ipsdisplay2_resources.h"
 
 #define SS_SWITCH        24
 #define SS_NEOPIX        6
 
 #define SEESAW_ADDR      0x36
+#define MSGBUF_SIZE      40 // IPS display is 240px wide, and the font is 6x12, so you can fit 40 characters on a line
+
+
+// MIKROE-5739 socket containing the IPS Display 2 Click. IPS_SOCKET should be set to the socket number printed on the shield, either 1 or 2
+#define IPS_SOCKET 2
 
 // The seesaw is the rotary encoder chip. In addition to the encoder position,
 // it also has a button and an RGB LED!
@@ -21,17 +29,19 @@
 Adafruit_seesaw ss;
 seesaw_NeoPixel sspixel = seesaw_NeoPixel(1, SS_NEOPIX, NEO_GRB + NEO_KHZ800);
 
+int32_t drawn_encoder_position;
 int32_t encoder_position;
 bool button_position = true;
+char msgbuf[MSGBUF_SIZE];
 
 void setupRotaryEncoder() {
   if (! ss.begin(SEESAW_ADDR) || ! sspixel.begin(SEESAW_ADDR)) {
-    Serial.println(F("Couldn't find seesaw on default address"));
+    Serial.println("Couldn't find seesaw on default address");
     while(1) delay(10);
   }
   uint32_t version = ((ss.getVersion() >> 16) & 0xFFFF);
   if (version  != 4991){
-    Serial.print(F("Wrong firmware loaded? Firmware: "));
+    Serial.print("Wrong firmware loaded? Firmware: ");
     Serial.println(version);
     while(1) delay(10);
   }
@@ -44,7 +54,7 @@ void setupRotaryEncoder() {
   delay(10);
   ss.setGPIOInterrupts((uint32_t)1 << SS_SWITCH, 1);
   ss.enableEncoderInterrupt();
-  Serial.println(F("Seesaw initialized"));
+  Serial.println("Seesaw initialized");
 }
 
 void handleRotaryEncoder() {
@@ -52,16 +62,16 @@ void handleRotaryEncoder() {
   if (new_button_position != button_position) {
     button_position = new_button_position;
     if (button_position) {
-      Serial.println(F("Button released"));
+      Serial.println("Button released");
     } else {
-      Serial.println(F("Button pushed"));
+      Serial.println("Button pushed");
     }
   }
 
   int32_t new_position = ss.getEncoderPosition();
   if (encoder_position != new_position) {
     // Encoder positions are 32-bit; AVR printf's %d would truncate them.
-    Serial.print(F("Encoder moved: "));
+    Serial.print("Encoder moved: ");
     Serial.println(new_position);
     encoder_position = new_position;
   }
@@ -86,42 +96,64 @@ void handleRotaryEncoder() {
 //     Serial.println(F("Fan Click set to 50% duty"));
 // }
 
-#include "board.h"
-#include "ipsdisplay2.h"
-#include "ipsdisplay2_resources.h"
+int pxToNChar(int val) {
+  return val / 6;
+}
 
-// MIKROE-1581 socket containing the IPS Display 2 Click.
-// Change this to 2 if the display is in socket 2
-#ifndef IPS_SOCKET
-#define IPS_SOCKET 1
-#endif
-#if IPS_SOCKET != 1 && IPS_SOCKET != 2
-#error "IPS_SOCKET must be 1 or 2."
-#endif
+int nCharToPx(int val) {
+  return val * 6;
+}
 
 static ipsdisplay2_t ipsdisplay2;
+ipsdisplay2_point_t title_pt = { .x = 60, .y = 12 };
+
+
+#define ENCODER_TITLE_PT_X 10
+#define ENCODER_TITLE_PT_Y 30
+#define ENCODER_VALUE_PT_X 96 // (16 chars in "Rotary encoder: ")*6 px/char = 96
+ipsdisplay2_point_t rotary_encoder_title_pt = { .x = ENCODER_TITLE_PT_X, .y = ENCODER_TITLE_PT_Y };
+ipsdisplay2_point_t rotary_encoder_value_pt = { .x = ENCODER_VALUE_PT_X, .y = ENCODER_TITLE_PT_Y };  
+
+char encoderBuf[MSGBUF_SIZE];
 
 void setupIps() {
-    ipsdisplay2_cfg_t ipsdisplay2_cfg;  /**< Click config object. */
+    // Note that SPI writes have no acknowledgment from this display.
 
-
-    // Click initialization.
+    // Click initialization
+    ipsdisplay2_cfg_t ipsdisplay2_cfg;
     ipsdisplay2_cfg_setup( &ipsdisplay2_cfg );
     IPSDISPLAY2_MAP_MIKROBUS( ipsdisplay2_cfg, IPS_SOCKET );
-    if ( SPI_MASTER_ERROR == ipsdisplay2_init( &ipsdisplay2, &ipsdisplay2_cfg ) )
-    {
+    Serial.print("MIKROE-5739 display socket ");
+    Serial.println(IPS_SOCKET);
 
-        Serial.println(F("Display communication init failed"));
+    // Arduino digital pin numbers: 14=A0, 15=A1, 16=A2, 17=A3.
+    Serial.print("CS=");
+    Serial.print(ipsdisplay2_cfg.cs);
+    Serial.print(" RST=");
+    Serial.print(ipsdisplay2_cfg.rst);
+    Serial.print(" DC=");
+    Serial.print(ipsdisplay2_cfg.dc);
+    Serial.print(" BCK=");
+    Serial.println(ipsdisplay2_cfg.bck);
+
+    // Handle errors
+    if (SPI_MASTER_ERROR == ipsdisplay2_init(&ipsdisplay2, &ipsdisplay2_cfg)) {
+        Serial.println("Display communication init failed");
         for ( ; ; );
     }
 
-    if ( IPSDISPLAY2_ERROR == ipsdisplay2_default_cfg ( &ipsdisplay2 ) )
-    {
-        Serial.println(F("Display default configuration failed"));
+    if (IPSDISPLAY2_ERROR == ipsdisplay2_default_cfg(&ipsdisplay2)) {
+        Serial.println("Display default configuration failed");
         for ( ; ; );
     }
 
-    Serial.println(F("Display initialized"));
+    // Background and static text that never changes
+    ipsdisplay2_fill_screen(&ipsdisplay2, IPSDISPLAY2_COLOR_BLACK);
+    ipsdisplay2_write_string(&ipsdisplay2, title_pt, "Fan controller", IPSDISPLAY2_COLOR_RED);
+
+    snprintf(encoderBuf, MSGBUF_SIZE, "Rotary encoder: %d", encoder_position);
+    drawn_encoder_position = encoder_position;
+    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_RED);
 }
 
 // Keep polling the encoder during the display demo's viewing pauses.
@@ -134,69 +166,76 @@ void displayPause(unsigned long ms) {
 }
 
 void handleIps() {
-    ipsdisplay2_point_t start_pt, end_pt;
+    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_value_pt, " ", IPSDISPLAY2_COLOR_BLACK);
 
-#if IPSDISPLAY2_RESOURCES_INCLUDE_IMG
-    Serial.print(F(" Drawing MIKROE logo example\r\n\n"));
-    ipsdisplay2_draw_picture ( &ipsdisplay2, IPSDISPLAY2_ROTATION_VERTICAL_0, ipsdisplay2_img_mikroe );
-    displayPause(3000);
-#endif
-    Serial.print(F(" Writing text example\r\n\n"));
-    ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLACK );
-    displayPause(1000);
-    start_pt.x = 60;
-    start_pt.y = 70;
-    ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "      MIKROE      ", IPSDISPLAY2_COLOR_RED );
-    start_pt.y += 20;
-    ipsdisplay2_write_string ( &ipsdisplay2, start_pt, " IPS display Click", IPSDISPLAY2_COLOR_RED );
-    start_pt.y += 20;
-    ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "     240x240px    ", IPSDISPLAY2_COLOR_RED );
-    start_pt.y += 20;
-    ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "ST7789V controller", IPSDISPLAY2_COLOR_RED );
-    start_pt.y += 20;
-    ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "   TEST EXAMPLE   ", IPSDISPLAY2_COLOR_RED );
-    displayPause(3000);
+    // snprintf(encoderBuf, MSGBUF_SIZE, "Rotary encoder: %d", encoder_position);
 
-    Serial.print(F(" RGB fill screen example\r\n\n"));
-    ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_RED );
-    displayPause(1000);
-    ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_LIME );
-    displayPause(1000);
-    ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLUE );
-    displayPause(1000);
+    snprintf(msgbuf, ENCODER_VALUE_PT_X, "%d", encoder_position);
+    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_value_pt, msgbuf, IPSDISPLAY2_COLOR_RED);
 
-    Serial.print(F(" Drawing objects example\r\n\n"));
-    ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLACK );
-    displayPause(1000);
-    start_pt.x = IPSDISPLAY2_POS_WIDTH_MIN;
-    start_pt.y = IPSDISPLAY2_POS_HEIGHT_MIN;
-    end_pt.x = IPSDISPLAY2_POS_WIDTH_MAX;
-    end_pt.y = IPSDISPLAY2_POS_HEIGHT_MAX;
-    ipsdisplay2_draw_line ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_BLUE );
-    displayPause(1000);
-    start_pt.x = IPSDISPLAY2_POS_WIDTH_MAX;
-    start_pt.y = IPSDISPLAY2_POS_HEIGHT_MIN;
-    end_pt.x = IPSDISPLAY2_POS_WIDTH_MIN;
-    end_pt.y = IPSDISPLAY2_POS_HEIGHT_MAX;
-    ipsdisplay2_draw_line ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_BLUE );
-    displayPause(1000);
-    start_pt.x = 60;
-    start_pt.y = 40;
-    end_pt.x = 180;
-    end_pt.y = 100;
-    ipsdisplay2_draw_rectangle ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_CYAN );
-    displayPause(1000);
-    start_pt.y += 100;
-    end_pt.y += 100;
-    ipsdisplay2_draw_rectangle ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_CYAN );
-    displayPause(1000);
-    start_pt.x = 120;
-    start_pt.y = 120;
-    ipsdisplay2_draw_circle ( &ipsdisplay2, start_pt, 119, IPSDISPLAY2_COLOR_MAGENTA );
-    displayPause(2000);
+    
+    // Serial.println("Display test: BLUE");
+    // ipsdisplay2_write_string(&ipsdisplay2, start_pt, "MIKROE", IPSDISPLAY2_COLOR_WHITE);
+    // ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLACK );
+    // displayPause(1000);
+    // start_pt.x = 60;
+    // start_pt.y = 70;
+    // ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "      MIKROE      ", IPSDISPLAY2_COLOR_RED );
+    // start_pt.y += 20;
+    // ipsdisplay2_write_string ( &ipsdisplay2, start_pt, " IPS display Click", IPSDISPLAY2_COLOR_RED );
+    // start_pt.y += 20;
+    // ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "     240x240px    ", IPSDISPLAY2_COLOR_RED );
+    // start_pt.y += 20;
+    // ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "ST7789V controller", IPSDISPLAY2_COLOR_RED );
+    // start_pt.y += 20;
+    // ipsdisplay2_write_string ( &ipsdisplay2, start_pt, "   TEST EXAMPLE   ", IPSDISPLAY2_COLOR_RED );
+    // displayPause(3000);
+
+    // Serial.print(" RGB fill screen example\r\n\n");
+    // ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_RED );
+    // displayPause(1000);
+    // ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_LIME );
+    // displayPause(1000);
+    // ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLUE );
+    // displayPause(1000);
+
+    // Serial.print(" Drawing objects example\r\n\n");
+    // ipsdisplay2_fill_screen ( &ipsdisplay2, IPSDISPLAY2_COLOR_BLACK );
+    // displayPause(1000);
+    // start_pt.x = IPSDISPLAY2_POS_WIDTH_MIN;
+    // start_pt.y = IPSDISPLAY2_POS_HEIGHT_MIN;
+    // end_pt.x = IPSDISPLAY2_POS_WIDTH_MAX;
+    // end_pt.y = IPSDISPLAY2_POS_HEIGHT_MAX;
+    // ipsdisplay2_draw_line ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_BLUE );
+    // displayPause(1000);
+    // start_pt.x = IPSDISPLAY2_POS_WIDTH_MAX;
+    // start_pt.y = IPSDISPLAY2_POS_HEIGHT_MIN;
+    // end_pt.x = IPSDISPLAY2_POS_WIDTH_MIN;
+    // end_pt.y = IPSDISPLAY2_POS_HEIGHT_MAX;
+    // ipsdisplay2_draw_line ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_BLUE );
+    // displayPause(1000);
+    // start_pt.x = 60;
+    // start_pt.y = 40;
+    // end_pt.x = 180;
+    // end_pt.y = 100;
+    // ipsdisplay2_draw_rectangle ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_CYAN );
+    // displayPause(1000);
+    // start_pt.y += 100;
+    // end_pt.y += 100;
+    // ipsdisplay2_draw_rectangle ( &ipsdisplay2, start_pt, end_pt, IPSDISPLAY2_COLOR_CYAN );
+    // displayPause(1000);
+    // start_pt.x = 120;
+    // start_pt.y = 120;
+    // ipsdisplay2_draw_circle ( &ipsdisplay2, start_pt, 119, IPSDISPLAY2_COLOR_MAGENTA );
+    // displayPause(2000);
 }
 
 void setup() {
+
+  // Initialize the message buffer
+  for (int i = 0; i<MSGBUF_SIZE; i++) {
+    msgbuf[i] = '\0';
+  }
 
   // Initialize serial communications, which are needed to print to the serial monitor
   // in the Arduino IDE
