@@ -71,8 +71,8 @@ void handleRotaryEncoder() {
   int32_t new_position = ss.getEncoderPosition();
   if (encoder_position != new_position) {
     // Encoder positions are 32-bit; AVR printf's %d would truncate them.
-    Serial.print("Encoder moved: ");
-    Serial.println(new_position);
+    // Serial.print("Encoder moved: ");
+    // Serial.println(new_position);
     encoder_position = new_position;
   }
 }
@@ -107,12 +107,12 @@ int nCharToPx(int val) {
 static ipsdisplay2_t ipsdisplay2;
 ipsdisplay2_point_t title_pt = { .x = 60, .y = 12 };
 
+#ifndef IPSDISPLAY2_FONT_WIDTH
+#define IPSDISPLAY2_FONT_WIDTH 6
+#endif
 
-#define ENCODER_TITLE_PT_X 10
-#define ENCODER_TITLE_PT_Y 30
-#define ENCODER_VALUE_PT_X 96 // (16 chars in "Rotary encoder: ")*6 px/char = 96
-ipsdisplay2_point_t rotary_encoder_title_pt = { .x = ENCODER_TITLE_PT_X, .y = ENCODER_TITLE_PT_Y };
-ipsdisplay2_point_t rotary_encoder_value_pt = { .x = ENCODER_VALUE_PT_X, .y = ENCODER_TITLE_PT_Y };  
+int title_size_x;
+ipsdisplay2_point_t encoder_pt;
 
 char encoderBuf[MSGBUF_SIZE];
 
@@ -151,9 +151,15 @@ void setupIps() {
     ipsdisplay2_fill_screen(&ipsdisplay2, IPSDISPLAY2_COLOR_BLACK);
     ipsdisplay2_write_string(&ipsdisplay2, title_pt, "Fan controller", IPSDISPLAY2_COLOR_RED);
 
-    snprintf(encoderBuf, MSGBUF_SIZE, "Rotary encoder: %d", encoder_position);
+    int title_size_nchar = snprintf(encoderBuf, MSGBUF_SIZE, "Rotary encoder: ");
+    encoder_pt.x = 10;
+    encoder_pt.y = 30;
     drawn_encoder_position = encoder_position;
-    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_RED);
+    ipsdisplay2_write_string(&ipsdisplay2, encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_RED);
+    
+    encoder_pt.x = 10+title_size_nchar*(IPSDISPLAY2_FONT_WIDTH + IPSDISPLAY2_FONT_TEXT_SPACE); // characters are 6px wide, with 1px spacing
+    snprintf(encoderBuf, MSGBUF_SIZE, "%d", encoder_position);
+    ipsdisplay2_write_string(&ipsdisplay2, encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_RED);
 }
 
 // Keep polling the encoder during the display demo's viewing pauses.
@@ -166,13 +172,18 @@ void displayPause(unsigned long ms) {
 }
 
 void handleIps() {
-    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_value_pt, " ", IPSDISPLAY2_COLOR_BLACK);
 
-    // snprintf(encoderBuf, MSGBUF_SIZE, "Rotary encoder: %d", encoder_position);
+    if (drawn_encoder_position != encoder_position) {
+        // Erase the existing encoder position by drawing it over with the same value,
+        // but in background color
+        snprintf(encoderBuf, MSGBUF_SIZE, "%d", drawn_encoder_position);
+        ipsdisplay2_write_string(&ipsdisplay2, encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_BLACK);
 
-    snprintf(msgbuf, ENCODER_VALUE_PT_X, "%d", encoder_position);
-    ipsdisplay2_write_string(&ipsdisplay2, rotary_encoder_value_pt, msgbuf, IPSDISPLAY2_COLOR_RED);
-
+        // Now draw the updated position
+        snprintf(encoderBuf, MSGBUF_SIZE, "%d", encoder_position);
+        ipsdisplay2_write_string(&ipsdisplay2, encoder_pt, encoderBuf, IPSDISPLAY2_COLOR_RED);
+        drawn_encoder_position = encoder_position;  
+    }
     
     // Serial.println("Display test: BLUE");
     // ipsdisplay2_write_string(&ipsdisplay2, start_pt, "MIKROE", IPSDISPLAY2_COLOR_WHITE);
