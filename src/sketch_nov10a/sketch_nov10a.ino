@@ -31,10 +31,11 @@ int nCharToPx(int n) {
 }
 
 class Fan {
-    fan_t *fan;
-    fan_cfg_t *cfg;
+    fan_t fan;
+    fan_cfg_t cfg;
     uint8_t info[3]; // [Product ID, manufacturer ID, and revision]
     int duty;
+    uint16_t speed;
     char textBuf[MSGBUF_SIZE];
     ipsdisplay2_t *ips;
     ipsdisplay2_point_t dutyCyclePos;
@@ -43,38 +44,42 @@ class Fan {
 public:
     void init(ipsdisplay2_t *ips);
     void setFan(int duty);
-    void handle();
+    void handle(int32_t encoderPos);
+    int encoderPosToDuty(int32_t encoderPos);
 };
 
 void Fan::init(ipsdisplay2_t *ips) {
-    fan_cfg_setup(this->cfg);
+    fan_cfg_setup(&this->cfg);
 
     // This is the actual slot the fan controller sits in on the board; MIKROBUS_1 or MIKROBUS_2.
     // Need a bunch of extra parenthesis because this is a stupid macro
-    // FAN_MAP_MIKROBUS((*(this->cfg)), MIKROBUS_1); 
+    FAN_MAP_MIKROBUS(this->cfg, MIKROBUS_1);
 
-    // // Initialize the fan. `fan_enable_fsc(&fan, 0)` I think disables whatever the fan speed control
-    // // algorithm is on the fan click and just allows us to set duty cycle directly
-    // if (
-    //     fan_init(this->fan, this->cfg) != I2C_MASTER_SUCCESS ||
-    //     fan_device_info(this->fan, this->info) != I2C_MASTER_SUCCESS ||
-    //     fan_enable_fsc(this->fan, 0) != I2C_MASTER_SUCCESS
-    // ) {
-    //     Serial.println("Fan Click initialization failed");
-    //     return;
-    // }
+    // Initialize the fan. `fan_enable_fsc(&fan, 0)` I think disables whatever the fan speed control
+    // algorithm is on the fan click and just allows us to set duty cycle directly
+    if (
+        fan_init(&(this->fan), &(this->cfg)) != I2C_MASTER_SUCCESS ||
+        fan_device_info(&(this->fan), this->info) != I2C_MASTER_SUCCESS ||
+        fan_enable_fsc(&(this->fan), 0) != I2C_MASTER_SUCCESS
+    ) {
+        Serial.println("Fan Click initialization failed");
+        return;
+    }
 
-    // int nchar = 0;
-    // this->ips = ips;
-    // this->dutyCyclePos = {.x = 10, .y = 50};
-    // nchar = snprintf(this->textBuf, MSGBUF_SIZE, "Fan duty cycle: ");
-    // ipsdisplay2_write_string(this->ips, this->dutyCyclePos, this->textBuf, IPSDISPLAY2_COLOR_RED);
-    // this->dutyCyclePos.x += nCharToPx(nchar);
+    this->speed = 0;
+    this->duty = 0;
 
-    // this->tachPos = {.x = 10, .y = 70};
-    // nchar = snprintf(this->textBuf, MSGBUF_SIZE, "Fan speed: ");
-    // ipsdisplay2_write_string(this->ips, this->tachPos, this->textBuf, IPSDISPLAY2_COLOR_RED);
-    // this->tachPos.x += nCharToPx(nchar);
+    int nchar = 0;
+    this->ips = ips;
+    this->dutyCyclePos = {.x = 10, .y = 50};
+    nchar = snprintf(this->textBuf, MSGBUF_SIZE, "Fan duty cycle: ");
+    ipsdisplay2_write_string(this->ips, this->dutyCyclePos, this->textBuf, IPSDISPLAY2_COLOR_RED);
+    this->dutyCyclePos.x += nCharToPx(nchar);
+
+    this->tachPos = {.x = 10, .y = 70};
+    nchar = snprintf(this->textBuf, MSGBUF_SIZE, "Fan speed: ");
+    ipsdisplay2_write_string(this->ips, this->tachPos, this->textBuf, IPSDISPLAY2_COLOR_RED);
+    this->tachPos.x += nCharToPx(nchar);
 }
 
 void Fan::setFan(int duty) {
@@ -82,7 +87,7 @@ void Fan::setFan(int duty) {
     Serial.println("Duty cycle must be between 0 and 100.");
     return;
   }
-  if (fan_setting(this->fan, duty) != I2C_MASTER_SUCCESS) {
+  if (fan_setting(&this->fan, duty) != I2C_MASTER_SUCCESS) {
     Serial.println(
         "Fan control set to fan speed algorithm control mode; `fan_setting()` is not allowed"
     );
@@ -90,11 +95,49 @@ void Fan::setFan(int duty) {
   return;
 }
 
-void Fan::handle() {
-  // uint16_t speed;
-  // if (fan_get_tach(this->fan, &speed) != I2C_MASTER_SUCCESS) {
-  //   Serial.println("Can't get fan speed.");
-  // }
+int Fan::encoderPosToDuty(int32_t encoderPos) {
+  int duty = static_cast<int>(encoderPos);
+  if (duty < 0) {
+    return 0;
+  } else if (duty > 100) {
+    return 100;
+  } else {
+    return duty;
+  }
+}
+
+void Fan::handle(int32_t encoderPos) {
+  uint16_t speed;
+  if (fan_get_tach(&(this->fan), &speed) != I2C_MASTER_SUCCESS) {
+    Serial.println("Can't get fan speed.");
+  } else {
+      if (this->speed != speed) {
+          // Erase the existing speed by drawing it over with the same value,
+          // but in background color
+          snprintf(this->textBuf, MSGBUF_SIZE, "%d", this->speed);
+          ipsdisplay2_write_string(this->ips, this->tachPos, this->textBuf, IPSDISPLAY2_COLOR_BLACK);
+
+          // Now draw the updated speed
+          snprintf(this->textBuf, MSGBUF_SIZE, "%d", speed);
+          ipsdisplay2_write_string(this->ips, this->tachPos, this->textBuf, IPSDISPLAY2_COLOR_RED);
+          this->speed = speed;
+      }
+
+
+  }
+
+  int duty = encoderPosToDuty(encoderPos);
+  if (this->duty != duty) {
+      // Erase the existing duty by drawing it over with the same value,
+      // but in background color
+      snprintf(this->textBuf, MSGBUF_SIZE, "%d", this->duty);
+      ipsdisplay2_write_string(this->ips, this->dutyCyclePos, this->textBuf, IPSDISPLAY2_COLOR_BLACK);
+
+      // Now draw the updated duty
+      snprintf(this->textBuf, MSGBUF_SIZE, "%d", duty);
+      ipsdisplay2_write_string(this->ips, this->dutyCyclePos, this->textBuf, IPSDISPLAY2_COLOR_RED);
+      this->duty = duty;
+  }
   return;
 }
 
@@ -116,6 +159,7 @@ class Encoder {
 public:
     void init(ipsdisplay2_t *ips);
     void handle();
+    int32_t getPos();
 };
 
 void Encoder::init(ipsdisplay2_t *ips) {
@@ -151,6 +195,10 @@ void Encoder::init(ipsdisplay2_t *ips) {
   int title_size_nchar = snprintf(this->textBuf, MSGBUF_SIZE, "Rotary encoder: ");
   ipsdisplay2_write_string(this->ips, this->textPos, this->textBuf, IPSDISPLAY2_COLOR_RED);
   this->textPos.x += nCharToPx(title_size_nchar);
+}
+
+int32_t Encoder::getPos() {
+  return this->pos;
 }
 
 /*
@@ -237,7 +285,7 @@ void setup() {
 
 void loop() {
   encoder.handle();
-  fan.handle();
+  fan.handle(encoder.getPos());
 
   // don't overwhelm serial port
   delay(10);
